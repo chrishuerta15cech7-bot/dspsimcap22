@@ -1,0 +1,132 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>AudioDSP Studio — Gráficas responsivas</title>
+  <style>
+    :root { color-scheme: dark; --bg:#0b1120; --panel:#111827; --border:#334155; --text:#e2e8f0; --muted:#94a3b8; --accent:#38bdf8; --green:#22c55e; --purple:#a855f7; }
+    * { box-sizing:border-box; }
+    body { margin:0; background:var(--bg); color:var(--text); font:15px/1.5 system-ui,sans-serif; }
+    header { padding:18px clamp(16px,4vw,36px); background:#0f172a; border-bottom:1px solid var(--border); }
+    h1 { margin:0; font-size:clamp(1.15rem,2.4vw,1.7rem); color:var(--accent); }
+    header p { margin:5px 0 0; color:var(--muted); }
+    main { width:min(1400px,100%); margin:auto; padding:20px clamp(12px,3vw,28px); }
+    .controls { display:flex; flex-wrap:wrap; align-items:end; gap:12px; margin-bottom:16px; padding:14px; background:var(--panel); border:1px solid var(--border); border-radius:10px; }
+    label { display:grid; gap:5px; color:var(--muted); font-size:.85rem; }
+    select,input { min-height:38px; padding:7px 10px; color:var(--text); background:#0f172a; border:1px solid var(--border); border-radius:6px; }
+    button { min-height:38px; padding:7px 14px; color:#082f49; background:var(--accent); border:0; border-radius:6px; font-weight:700; cursor:pointer; }
+    .plots { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:14px; }
+    .plot-card { min-width:0; padding:14px; background:var(--panel); border:1px solid var(--border); border-radius:10px; }
+    .plot-card.wide { grid-column:1/-1; }
+    .plot-card h2 { margin:0 0 3px; font-size:1rem; }
+    .plot-card p { margin:0 0 10px; color:var(--muted); font-size:.82rem; }
+    /* Mantiene una proporción constante: el canvas nunca se fuerza a una altura fija. */
+    canvas { display:block; width:100%; height:auto; aspect-ratio:16 / 5; background:#060b16; border:1px solid #1e293b; border-radius:6px; }
+    @media (max-width:720px) { .plots { grid-template-columns:minmax(0,1fr); } .plot-card.wide { grid-column:auto; } canvas { aspect-ratio: 4 / 3; } }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>AudioDSP Studio — Simulador DSP</h1>
+    <p>Visualización adaptable: las gráficas conservan su proporción en pantallas grandes y móviles.</p>
+  </header>
+  <main>
+    <section class="controls" aria-label="Controles de simulación">
+      <label>Módulo DSP
+        <select id="module"><option value="companding">Compansión μ-Law</option><option value="speech">Respuesta de formantes</option><option value="noise">Señal con ruido</option></select>
+      </label>
+      <label>Frecuencia fundamental (Hz)
+        <input id="frequency" type="number" min="80" max="2000" step="10" value="220" />
+      </label>
+      <button id="refresh" type="button">Actualizar gráficas</button>
+    </section>
+    <section class="plots" aria-label="Gráficas de señales">
+      <article class="plot-card"><h2>Señal de entrada x[n]</h2><p>Dominio temporal · amplitud normalizada</p><canvas id="input" aria-label="Señal de entrada"></canvas></article>
+      <article class="plot-card"><h2>Respuesta del sistema</h2><p id="response-label">Curva de compansión</p><canvas id="system" aria-label="Respuesta del sistema"></canvas></article>
+      <article class="plot-card wide"><h2>Señal procesada y[n]</h2><p>Salida DSP · dominio temporal</p><canvas id="output" aria-label="Señal de salida"></canvas></article>
+    </section>
+  </main>
+<script>
+(() => {
+  'use strict';
+  const canvases = [...document.querySelectorAll('canvas')];
+  const colors = { input:'#38bdf8', output:'#22c55e', system:'#a855f7' };
+  const clamp = (x, a, b) => Math.max(a, Math.min(b, x));
+
+  // Usa el tamaño CSS real (incluido DPR) y vuelve a dibujar al cambiar el layout.
+  function contextFor(canvas) {
+    const rect = canvas.getBoundingClientRect();
+    const dpr = window.devicePixelRatio || 1;
+    const width = Math.max(1, Math.round(rect.width * dpr));
+    const height = Math.max(1, Math.round(rect.height * dpr));
+    if (canvas.width !== width || canvas.height !== height) {
+      canvas.width = width;
+      canvas.height = height;
+    }
+    const ctx = canvas.getContext('2d');
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    return { ctx, width: rect.width, height: rect.height };
+  }
+  function grid(ctx, w, h) {
+    ctx.clearRect(0, 0, w, h);
+    ctx.strokeStyle = '#1e293b'; ctx.lineWidth = 1;
+    for (let i=0; i<=4; i++) {
+      const y = 12 + (h-30) * i/4;
+      ctx.beginPath(); ctx.moveTo(42,y); ctx.lineTo(w-12,y); ctx.stroke();
+    }
+    ctx.fillStyle = '#94a3b8'; ctx.font = '11px system-ui';
+    ['+1','+0.5','0','−0.5','−1'].forEach((v,i) => ctx.fillText(v, 7, 16+(h-30)*i/4));
+  }
+  function line(canvas, values, color) {
+    const {ctx,width:w,height:h} = contextFor(canvas); grid(ctx,w,h);
+    const left=42, right=12, top=12, bottom=18;
+    ctx.strokeStyle=color; ctx.lineWidth=1.8; ctx.beginPath();
+    values.forEach((v,i) => {
+      const x=left + i/(values.length-1)*(w-left-right);
+      const y=top + (1-clamp(v,-1,1))*0.5*(h-top-bottom);
+      if (i===0) ctx.moveTo(x,y); else ctx.lineTo(x,y);
+    });
+    ctx.stroke();
+  }
+  function response(canvas, mode) {
+    const {ctx,width:w,height:h} = contextFor(canvas); grid(ctx,w,h);
+    const left=42,right=12,top=12,bottom=18;
+    ctx.strokeStyle=colors.system; ctx.lineWidth=2; ctx.beginPath();
+    for(let i=0;i<=200;i++) {
+      const x=-1+2*i/200;
+      const y=mode==='companding' ? Math.sign(x)*Math.log1p(255*Math.abs(x))/Math.log1p(255)
+        : mode==='speech' ? Math.sin(Math.PI*i/200)*0.82 : x;
+      const px=left+i/200*(w-left-right), py=top+(1-clamp(y,-1,1))*0.5*(h-top-bottom);
+      if(i===0) ctx.moveTo(px,py); else ctx.lineTo(px,py);
+    }
+    ctx.stroke();
+  }
+  function draw() {
+    const mode=document.getElementById('module').value;
+    const f=clamp(Number(document.getElementById('frequency').value)||220,80,2000);
+    document.getElementById('response-label').textContent = mode==='companding' ? 'Curva μ-Law (μ = 255)' : mode==='speech' ? 'Respuesta ilustrativa de formantes' : 'Referencia lineal';
+    const n=512, input=[];
+    for(let i=0;i<n;i++) {
+      const t=i/8000;
+      let x=Math.sin(2*Math.PI*f*t);
+      if(mode==='speech') x=.65*x+.25*Math.sin(4*Math.PI*f*t+.4);
+      if(mode==='noise') x=.72*x+.12*Math.sin(6*Math.PI*f*t)+.12*(Math.random()*2-1);
+      input.push(clamp(x,-1,1));
+    }
+    const output=mode==='companding' ? input.map(x=>Math.sign(x)*Math.log1p(255*Math.abs(x))/Math.log1p(255)) : input;
+    line(document.getElementById('input'),input,colors.input);
+    response(document.getElementById('system'),mode);
+    line(document.getElementById('output'),output,colors.output);
+  }
+  document.getElementById('refresh').addEventListener('click',draw);
+  document.getElementById('module').addEventListener('change',draw);
+  document.getElementById('frequency').addEventListener('change',draw);
+  const observer = new ResizeObserver(() => draw());
+  canvases.forEach(canvas => observer.observe(canvas));
+  window.addEventListener('resize',draw);
+  draw();
+})();
+</script>
+</body>
+</html>
